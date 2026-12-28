@@ -1,5 +1,5 @@
 from django.urls import path
-from .views import CreateTicketAPIView, TicketListAPIView, TicketDetailAPIView, AssignTicketAPIView
+from .views import CreateTicketAPIView, TicketListAPIView, TicketDetailAPIView, AssignTicketAPIView, TicketCommentCreateAPIView, TicketCommentListAPIView
 
 urlpatterns = [
 
@@ -7,6 +7,9 @@ urlpatterns = [
     path('list/', TicketListAPIView.as_view(), name="ticket_list"),
     path('<int:pk>/', TicketDetailAPIView.as_view(), name="ticket_details"),
     path('<int:pk>/assign/', AssignTicketAPIView.as_view(), name="assign Ticket"),
+    path('<int:ticket_id>/comments/create/', TicketCommentCreateAPIView.as_view(), name= "ticket-comment-create"),
+    path('<int:ticket_id>/comments/', TicketCommentListAPIView.as_view(), name="ticket_comments_list"),
+
     
     
 ]

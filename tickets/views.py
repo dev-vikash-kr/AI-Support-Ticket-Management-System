@@ -1,9 +1,13 @@
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
-from .models import Ticket
-from .serializers import TicketSerializer, TicketAssignmentSerializer
+from .models import Ticket, TicketComment
+from .serializers import TicketSerializer, TicketAssignmentSerializer, TicketCommentSerializer
 from .permissions import IsCustomer, TicketObjectPermission, IsAdmin
 from rest_framework.response import Response
+from django.shortcuts import get_object_or_404
+from rest_framework import generics
+from rest_framework.exceptions import PermissionDenied
+
 
 
 # Create your views here.
@@ -83,3 +87,85 @@ class AssignTicketAPIView(generics.GenericAPIView):
 # RetrieveAPIView
 # RetrieveUpdateAPIView
 # RetrieveUpdateDestroyAPIView
+
+
+
+
+
+
+# Ticket Comments Views API Here :----
+
+class TicketCommentCreateAPIView(generics.CreateAPIView):
+
+    serializer_class = TicketCommentSerializer
+    permission_classes = [IsAuthenticated]
+
+    def perform_create(self, serializer):
+
+        ticket = get_object_or_404(
+            Ticket,
+            id=self.kwargs["ticket_id"]
+        )
+
+        user = self.request.user
+
+        if user.role == "CUSTOMER":
+
+            if ticket.customer_id != user.id:
+                raise PermissionDenied(
+                    "You can only comment on your own tickets."
+                )
+
+        elif user.role == "SUPPORT":
+
+            if ticket.assigned_to_id != user.id:
+                raise PermissionDenied(
+                    "You can only comment on assigned tickets."
+                )
+
+        elif user.role != "ADMIN":
+
+            raise PermissionDenied(
+                "You are not allowed to comment."
+            )
+
+        serializer.save(
+            ticket=ticket,
+            author=user
+        )
+
+
+
+# Ticket Comments List Views API Here :----
+
+
+class TicketCommentListAPIView(generics.ListAPIView):
+
+    serializer_class = TicketCommentSerializer
+    permission_classes = [IsAuthenticated]
+
+    def get_queryset(self):
+
+        user = self.request.user
+        ticket_id = self.kwargs["ticket_id"]
+
+        tickets = Ticket.objects.all()
+
+        if user.role == "CUSTOMER":
+            tickets = tickets.filter(customer=user)
+
+        elif user.role == "SUPPORT":
+            tickets = tickets.filter(assigned_to=user)
+
+        elif user.role != "ADMIN":
+            tickets = tickets.none()
+
+        ticket = get_object_or_404(
+            tickets,
+            id=ticket_id
+        )
+
+        return TicketComment.objects.filter(
+            ticket=ticket
+        ).select_related("author").order_by("created_at", "id")
+

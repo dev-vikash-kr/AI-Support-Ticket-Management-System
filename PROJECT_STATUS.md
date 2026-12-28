@@ -101,5 +101,47 @@ After documentation verification, proceed with the remaining Phase 01 setup task
 
 OPEN → IN_PROGRESS → RESOLVED → CLOSED
 
+
+### Admin-Only Ticket Reopening — Completed
+- ADMIN can reopen a CLOSED ticket.
+- SUPPORT and CUSTOMER cannot reopen closed tickets.
+- Reopening changes the status from CLOSED to OPEN.
+- Existing ticket information and comments are preserved.
+- Existing status transition rules remain unchanged.
+- Tested successfully using VS Code REST Client.
+
+
 ### Status
 Completed and manually tested.
+
+
+## Phase 09 — Ticket Comments and Communication
+
+Status: Completed
+
+### Completed Features
+
+- TicketComment model with foreign key relationships.
+- MySQL database migrations.
+- TicketCommentSerializer.
+- Comment Creation API.
+- Comment List API.
+- Automatic author identification using JWT.
+- Role-based access control.
+- Shared conversation between CUSTOMER, SUPPORT and ADMIN.
+- Query optimization using select_related().
+- Chronological comment ordering.
+- Admin-only reopening of closed tickets.
+
+### API Endpoints
+
+- POST /api/tickets/<ticket_id>/comments/create/
+- GET /api/tickets/<ticket_id>/comments/
+
+### Testing
+
+- CUSTOMER authorized and unauthorized access — Passed.
+- SUPPORT authorized and unauthorized access — Passed.
+- ADMIN comment creation and listing — Passed.
+- Unauthenticated access — Passed.
+- Admin-only ticket reopening — Passed.
