@@ -1,18 +1,38 @@
-from rest_framework import generics, status
-from rest_framework.permissions import IsAuthenticated
-from .models import Ticket, TicketComment, TicketAIAnalysis
-from .serializers import TicketSerializer, TicketAssignmentSerializer, TicketCommentSerializer, TicketAIAnalysisSerializer
-from .permissions import IsCustomer, TicketObjectPermission, IsAdmin
-from rest_framework.response import Response
-from django.shortcuts import get_object_or_404
-from rest_framework import generics
-from rest_framework.exceptions import PermissionDenied
 import logging
 import httpx
+
 from django.conf import settings
+from django.shortcuts import get_object_or_404
+
+from rest_framework import generics, status
+from rest_framework.views import APIView
+from rest_framework.response import Response
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import PermissionDenied
+
+from .models import (
+    Ticket,
+    TicketComment,
+    TicketAIAnalysis
+)
+
+from .serializers import (
+    TicketSerializer,
+    TicketAssignmentSerializer,
+    TicketCommentSerializer,
+    TicketAIAnalysisSerializer
+)
+
+from .permissions import (
+    IsCustomer,
+    TicketObjectPermission,
+    IsAdmin
+)
+
 from .services.ai_service import (
     analyze_and_save_ticket,
-    AIServiceError
+    AIServiceError,
+    generate_reply_for_ticket
 )
 
 logger = logging.getLogger(__name__)
@@ -230,3 +250,68 @@ class TicketAIAnalysisAPIView(generics.RetrieveAPIView):
         raise PermissionDenied(
             "You are not allowed to view AI analysis."
         )
+
+
+# Create AI Reply Generation View API here :---
+
+class TicketAIReplyAPIView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, ticket_id):
+
+        user = request.user
+
+        # Role-based ticket access.
+        if user.role == "ADMIN":
+
+            tickets = Ticket.objects.all()
+
+        elif user.role == "SUPPORT":
+
+            tickets = Ticket.objects.filter(
+                assigned_to=user
+            )
+
+        else:
+
+            raise PermissionDenied(
+                "You are not allowed to generate AI replies."
+            )
+
+        ticket = get_object_or_404(
+            tickets,
+            id=ticket_id
+        )
+
+        # Check AI configuration.
+        if (
+            not settings.AI_REPLY_GENERATION_ENABLED
+            or not settings.GEMINI_API_KEY
+        ):
+            return Response(
+                {"detail": "AI reply generation is unavailable."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE
+            )
+
+        # Generate suggested reply.
+        try:
+
+            result = generate_reply_for_ticket(ticket)
+
+        except (AIServiceError, httpx.RequestError):
+
+            logger.warning(
+                "AI reply generation failed for ticket %s",
+                ticket.id
+            )
+
+            return Response(
+                {"detail": "AI service is currently unavailable."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE
+            )
+
+        return Response({
+            "ticket_id": ticket.id,
+            "suggested_reply": result["suggested_reply"]
+        }, status=status.HTTP_200_OK)

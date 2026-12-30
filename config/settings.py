@@ -26,6 +26,9 @@ AI_AUTO_ANALYSIS_ENABLED = (
     os.getenv("AI_AUTO_ANALYSIS_ENABLED", "false").lower() == "true"
 )
 
+AI_REPLY_GENERATION_ENABLED = (
+    os.getenv("AI_REPLY_GENERATION_ENABLED", "false").lower() == "true"
+)
 
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/6.1/howto/deployment/checklist/
