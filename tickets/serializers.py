@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from .models import Ticket, TicketComment
+from .models import TicketAIAnalysis
 
 
 
@@ -118,3 +119,28 @@ class TicketCommentSerializer(serializers.ModelSerializer):
             "author",
             "created_at"
         ]
+
+
+
+
+
+
+# Create AI Analysis Serializer
+
+class TicketAIAnalysisSerializer(serializers.ModelSerializer):
+
+    class Meta:
+        model = TicketAIAnalysis
+
+        fields = [
+            "id",
+            "ticket",
+            "summary",
+            "category",
+            "suggested_priority",
+            "sentiment",
+            "created_at",
+            "updated_at"
+        ]
+
+        read_only_fields = fields

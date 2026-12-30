@@ -1,26 +1,60 @@
 from rest_framework import generics, status
 from rest_framework.permissions import IsAuthenticated
-from .models import Ticket, TicketComment
-from .serializers import TicketSerializer, TicketAssignmentSerializer, TicketCommentSerializer
+from .models import Ticket, TicketComment, TicketAIAnalysis
+from .serializers import TicketSerializer, TicketAssignmentSerializer, TicketCommentSerializer, TicketAIAnalysisSerializer
 from .permissions import IsCustomer, TicketObjectPermission, IsAdmin
 from rest_framework.response import Response
 from django.shortcuts import get_object_or_404
 from rest_framework import generics
 from rest_framework.exceptions import PermissionDenied
+import logging
+import httpx
+from django.conf import settings
+from .services.ai_service import (
+    analyze_and_save_ticket,
+    AIServiceError
+)
 
+logger = logging.getLogger(__name__)
 
 
 # Create your views here.
 
 # Create Ticket API Views Here :----
-
 class CreateTicketAPIView(generics.CreateAPIView):
 
     serializer_class = TicketSerializer
     permission_classes = [IsCustomer]
 
     def perform_create(self, serializer):
-        serializer.save(customer=self.request.user)
+
+        # Save the original ticket first.
+        ticket = serializer.save(
+            customer=self.request.user,
+            status="OPEN",
+            assigned_to=None
+        )
+
+        # Skip AI if disabled or not configured.
+        if not settings.AI_AUTO_ANALYSIS_ENABLED:
+            return
+
+        if not settings.GEMINI_API_KEY:
+            logger.warning("Gemini API key is missing.")
+            return
+
+        # Generate and save AI analysis.
+        try:
+
+            analyze_and_save_ticket(ticket)
+
+        except (AIServiceError, httpx.RequestError):
+
+            logger.warning(
+                "AI analysis failed for ticket %s",
+                ticket.id
+            )
+
 
 
 # Create Ticket List API Views Here :----
@@ -169,3 +203,30 @@ class TicketCommentListAPIView(generics.ListAPIView):
             ticket=ticket
         ).select_related("author").order_by("created_at", "id")
 
+
+
+
+# AI Analysis Retrieval  View API here :---
+
+class TicketAIAnalysisAPIView(generics.RetrieveAPIView):
+
+    serializer_class = TicketAIAnalysisSerializer
+    permission_classes = [IsAuthenticated]
+
+    lookup_field = "ticket_id"
+
+    def get_queryset(self):
+
+        user = self.request.user
+
+        if user.role == "ADMIN":
+            return TicketAIAnalysis.objects.all()
+
+        elif user.role == "SUPPORT":
+            return TicketAIAnalysis.objects.filter(
+                ticket__assigned_to=user
+            )
+
+        raise PermissionDenied(
+            "You are not allowed to view AI analysis."
+        )

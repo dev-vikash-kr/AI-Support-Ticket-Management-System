@@ -82,6 +82,47 @@ class TicketComment(models.Model):
 
 
 
+# TicketAIAnalysis to store AI-generated results model viwe here :---
+
+class TicketAIAnalysis(models.Model):
+
+    ticket = models.OneToOneField(
+        Ticket,
+        on_delete=models.CASCADE,
+        related_name="ai_analysis"
+    )
+
+    summary = models.TextField()
+
+    category = models.CharField(
+        max_length=50
+    )
+
+    suggested_priority = models.CharField(
+        max_length=10,
+        choices=[
+            ("LOW", "Low"),
+            ("MEDIUM", "Medium"),
+            ("HIGH", "High"),
+            ("URGENT", "Urgent")
+        ]
+    )
+
+    sentiment = models.CharField(
+        max_length=10,
+        choices=[
+            ("POSITIVE", "Positive"),
+            ("NEUTRAL", "Neutral"),
+            ("NEGATIVE", "Negative")
+        ]
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"AI Analysis for Ticket {self.ticket_id}"
 
 
 

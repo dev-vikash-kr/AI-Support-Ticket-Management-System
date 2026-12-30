@@ -18,8 +18,13 @@ from datetime import timedelta
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+
 # Gemini AI Configuration
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
+AI_AUTO_ANALYSIS_ENABLED = (
+    os.getenv("AI_AUTO_ANALYSIS_ENABLED", "false").lower() == "true"
+)
 
 
 # Quick-start development settings - unsuitable for production
