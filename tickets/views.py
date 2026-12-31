@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.exceptions import PermissionDenied
+from django.db.models import Count, Q
 
 from .models import (
     Ticket,
@@ -315,3 +316,170 @@ class TicketAIReplyAPIView(APIView):
             "ticket_id": ticket.id,
             "suggested_reply": result["suggested_reply"]
         }, status=status.HTTP_200_OK)
+
+
+
+# Admin Dashboard API
+
+class AdminDashboardAPIView(APIView):
+
+    permission_classes = [IsAuthenticated, IsAdmin]
+
+    def get(self, request):
+
+        statistics = Ticket.objects.aggregate(
+
+            total_tickets=Count("id"),
+
+            open_tickets=Count(
+                "id", filter=Q(status="OPEN")
+            ),
+
+            in_progress_tickets=Count(
+                "id", filter=Q(status="IN_PROGRESS")
+            ),
+
+            resolved_tickets=Count(
+                "id", filter=Q(status="RESOLVED")
+            ),
+
+            closed_tickets=Count(
+                "id", filter=Q(status="CLOSED")
+            ),
+
+            unassigned_tickets=Count(
+                "id", filter=Q(assigned_to__isnull=True)
+            ),
+
+            # New: Priority-wise statistics
+
+            low_priority_tickets=Count(
+                "id", filter=Q(priority="LOW")
+            ),
+
+            medium_priority_tickets=Count(
+                "id", filter=Q(priority="MEDIUM")
+            ),
+
+            high_priority_tickets=Count(
+                "id", filter=Q(priority="HIGH")
+            ),
+
+            urgent_priority_tickets=Count(
+                "id", filter=Q(priority="URGENT")
+            ),
+        )
+
+          # AI category statistics
+
+        category_statistics = list(
+            TicketAIAnalysis.objects
+            .values("category")
+            .annotate(total=Count("id"))
+            .order_by("-total")
+        )
+
+        # AI sentiment statistics
+
+        sentiment_statistics = list(
+            TicketAIAnalysis.objects
+            .values("sentiment")
+            .annotate(total=Count("id"))
+            .order_by("-total")
+        )
+
+        # AI analysis coverage
+
+        analyzed_tickets = TicketAIAnalysis.objects.count()
+
+        statistics["ai_analyzed_tickets"] = analyzed_tickets
+
+        statistics["ai_unanalyzed_tickets"] = (
+            statistics["total_tickets"] - analyzed_tickets
+        )
+
+        statistics["category_statistics"] = category_statistics
+        statistics["sentiment_statistics"] = sentiment_statistics
+        return Response(statistics)
+
+
+
+
+    
+
+
+# Support Employee Dashboard API
+
+class SupportDashboardAPIView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+
+        if request.user.role != "SUPPORT":
+            raise PermissionDenied(
+                "Only support employees can access this dashboard."
+            )
+
+        statistics = Ticket.objects.filter(
+            assigned_to=request.user
+        ).aggregate(
+
+            total_assigned_tickets=Count("id"),
+
+            open_tickets=Count(
+                "id", filter=Q(status="OPEN")
+            ),
+
+            in_progress_tickets=Count(
+                "id", filter=Q(status="IN_PROGRESS")
+            ),
+
+            resolved_tickets=Count(
+                "id", filter=Q(status="RESOLVED")
+            ),
+
+            closed_tickets=Count(
+                "id", filter=Q(status="CLOSED")
+            ),
+
+            urgent_tickets=Count(
+                "id", filter=Q(priority="URGENT")
+            ),
+        )
+
+        return Response(statistics)
+
+
+# Customer Dashboard API
+
+class CustomerDashboardAPIView(APIView):
+
+    permission_classes = [IsAuthenticated, IsCustomer]
+
+    def get(self, request):
+
+        statistics = Ticket.objects.filter(
+            customer=request.user
+        ).aggregate(
+
+            total_tickets=Count("id"),
+
+            open_tickets=Count(
+                "id", filter=Q(status="OPEN")
+            ),
+
+            in_progress_tickets=Count(
+                "id", filter=Q(status="IN_PROGRESS")
+            ),
+
+            resolved_tickets=Count(
+                "id", filter=Q(status="RESOLVED")
+            ),
+
+            closed_tickets=Count(
+                "id", filter=Q(status="CLOSED")
+            ),
+        )
+
+        return Response(statistics)
