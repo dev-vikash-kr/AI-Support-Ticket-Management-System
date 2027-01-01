@@ -1,10 +1,12 @@
 from django.contrib.auth import get_user_model
-from django.test import override_settings
-
+from django.test import override_settings, SimpleTestCase
 from rest_framework.test import APITestCase
 from rest_framework import status
-
-from .models import Ticket, TicketComment
+from .models import Ticket, TicketComment, TicketAIAnalysis
+from unittest.mock import patch
+from .services.ai_service import generate_ai_response, AIServiceError, generate_structured_response, TicketSummary,analyze_ticket, analyze_and_save_ticket, generate_ticket_reply
+from google.genai import errors
+import httpx
 
 User = get_user_model()
 
@@ -857,4 +859,550 @@ class TicketCommentTests(APITestCase):
                 self.assertEqual(
                     response.status_code,
                     status.HTTP_404_NOT_FOUND
+                )
+
+# AI Service Tests
+
+class AIServiceTests(SimpleTestCase):
+
+    @patch("tickets.services.ai_service.get_gemini_client")
+    def test_generate_ai_response_success(self, mock_client):
+
+        mock_client.return_value.models.generate_content.return_value.text = (
+            "Customer support helps customers resolve problems."
+        )
+
+        result = generate_ai_response(
+            "What is customer support?"
+        )
+
+        self.assertEqual(
+            result,
+            "Customer support helps customers resolve problems."
+        )
+
+        mock_client.return_value.models.generate_content.assert_called_once()
+
+    @patch("tickets.services.ai_service.get_gemini_client")
+    def test_ai_response_timeout(self, mock_client):
+
+        mock_client.return_value.models.generate_content.side_effect = (
+            httpx.ReadTimeout("Simulated timeout")
+        )
+
+        with self.assertRaises(AIServiceError) as context:
+
+            generate_ai_response("What is AI?")
+
+        self.assertEqual(
+            str(context.exception),
+            "AI service request timed out."
+        )
+
+
+    @patch("tickets.services.ai_service.get_gemini_client")
+    def test_ai_server_error(self, mock_client):
+
+        fake_error = errors.ServerError(
+            503,
+            {
+                "error": {
+                    "code": 503,
+                    "message": "Service temporarily unavailable.",
+                    "status": "UNAVAILABLE"
+                }
+            }
+        )
+
+        mock_client.return_value.models.generate_content.side_effect = (
+            fake_error
+        )
+
+        with self.assertRaises(AIServiceError) as context:
+
+            generate_ai_response("What is AI?")
+
+        self.assertEqual(
+            str(context.exception),
+            "AI service is currently unavailable."
+        )
+
+    @patch("tickets.services.ai_service.get_gemini_client")
+    def test_valid_structured_response(self, mock_client):
+
+        mock_client.return_value.models.generate_content.return_value.text = (
+            '{"summary": "Customer received a damaged product."}'
+        )
+
+        result = generate_structured_response(
+            "Summarize the complaint.",
+            TicketSummary
+        )
+
+        self.assertIsInstance(result, dict)
+
+        self.assertEqual(
+            result["summary"],
+            "Customer received a damaged product."
+        )
+
+    @patch("tickets.services.ai_service.get_gemini_client")
+    def test_invalid_structured_response(self, mock_client):
+
+        mock_client.return_value.models.generate_content.return_value.text = (
+            '{"message": "Invalid response"}'
+        )
+
+        with self.assertRaises(AIServiceError) as context:
+
+            generate_structured_response(
+                "Summarize the complaint.",
+                TicketSummary
+            )
+
+        self.assertEqual(
+            str(context.exception),
+            "Invalid AI response format."
+        )
+
+    @patch("tickets.services.ai_service.get_gemini_client")
+    def test_empty_structured_response(self, mock_client):
+
+        mock_client.return_value.models.generate_content.return_value.text = ""
+
+        with self.assertRaises(AIServiceError) as context:
+
+            generate_structured_response(
+                "Summarize the complaint.",
+                TicketSummary
+            )
+
+        self.assertEqual(
+            str(context.exception),
+            "Empty AI response."
+        )
+
+    @patch("tickets.services.ai_service.get_gemini_client")
+    def test_generate_ticket_reply_success(self, mock_client):
+
+        mock_client.return_value.models.generate_content.return_value.text = (
+            '{"suggested_reply": "We apologize for the damaged product."}'
+        )
+
+        result = generate_ticket_reply(
+            title="Damaged Product",
+            description="I received a damaged mattress."
+        )
+
+        self.assertIsInstance(result, dict)
+
+        self.assertEqual(
+            result["suggested_reply"],
+            "We apologize for the damaged product."
+        )
+
+        mock_client.return_value.models.generate_content.assert_called_once()
+
+
+# AI Analysis Database Tests
+
+class AIAnalysisDatabaseTests(APITestCase):
+
+    def setUp(self):
+
+        self.customer = User.objects.create_user(
+            username="ai_customer",
+            email="ai_customer@example.com",
+            password="SecurePass@9876",
+            role=User.Role.CUSTOMER
+        )
+
+        self.ticket = Ticket.objects.create(
+            title="Damaged Product",
+            description="I received a damaged mattress.",
+            customer=self.customer,
+            status="OPEN",
+            priority="MEDIUM"
+        )
+
+    @patch("tickets.services.ai_service.analyze_ticket")
+    def test_ai_analysis_saved_to_database(self, mock_analysis):
+
+        mock_analysis.return_value = {
+            "summary": "Customer received a damaged mattress.",
+            "category": "DAMAGED_PRODUCT",
+            "priority": "HIGH",
+            "sentiment": "NEGATIVE"
+        }
+
+        analyze_and_save_ticket(self.ticket)
+
+        analysis = TicketAIAnalysis.objects.get(
+            ticket=self.ticket
+        )
+
+        self.assertEqual(
+            analysis.summary,
+            "Customer received a damaged mattress."
+        )
+
+        self.assertEqual(
+            analysis.category,
+            "DAMAGED_PRODUCT"
+        )
+
+        self.assertEqual(
+            analysis.suggested_priority,
+            "HIGH"
+        )
+
+        self.assertEqual(analysis.sentiment, "NEGATIVE")
+
+        self.ticket.refresh_from_db()
+
+        self.assertEqual(self.ticket.priority, "MEDIUM")
+
+
+    @patch("tickets.services.ai_service.analyze_ticket")
+    def test_reanalysis_updates_existing_record(self, mock_analysis):
+
+        mock_analysis.return_value = {
+            "summary": "Customer received a damaged product.",
+            "category": "DAMAGED_PRODUCT",
+            "priority": "MEDIUM",
+            "sentiment": "NEGATIVE"
+        }
+
+        first_analysis = analyze_and_save_ticket(self.ticket)
+
+        mock_analysis.return_value = {
+            "summary": "Customer requires an urgent replacement.",
+            "category": "DAMAGED_PRODUCT",
+            "priority": "HIGH",
+            "sentiment": "NEGATIVE"
+        }
+
+        second_analysis = analyze_and_save_ticket(self.ticket)
+
+        self.assertEqual(
+            first_analysis.id,
+            second_analysis.id
+        )
+
+        self.assertEqual(
+            TicketAIAnalysis.objects.filter(
+                ticket=self.ticket
+            ).count(),
+            1
+        )
+
+        second_analysis.refresh_from_db()
+
+        self.assertEqual(
+            second_analysis.summary,
+            "Customer requires an urgent replacement."
+        )
+
+        self.assertEqual(
+            second_analysis.suggested_priority,
+            "HIGH"
+        )
+
+# Automatic AI Analysis Tests
+
+@override_settings(
+    AI_AUTO_ANALYSIS_ENABLED=True,
+    GEMINI_API_KEY="test-api-key"
+)
+class AutomaticAIAnalysisTests(APITestCase):
+
+    def setUp(self):
+
+        self.customer = User.objects.create_user(
+            username="ai_customer",
+            email="ai_customer@example.com",
+            password="SecurePass@9876",
+            role=User.Role.CUSTOMER
+        )
+
+    @patch("tickets.services.ai_service.analyze_ticket")
+    def test_automatic_ai_analysis_on_ticket_creation(
+        self, mock_analysis
+    ):
+
+        mock_analysis.return_value = {
+            "summary": "Customer received a damaged mattress.",
+            "category": "DAMAGED_PRODUCT",
+            "priority": "HIGH",
+            "sentiment": "NEGATIVE"
+        }
+
+        self.client.force_authenticate(user=self.customer)
+
+        response = self.client.post(
+            "/api/tickets/create/",
+            {
+                "title": "Damaged Product",
+                "description": "I received a damaged mattress.",
+                "priority": "MEDIUM"
+            },
+            format="json"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED
+        )
+
+        ticket = Ticket.objects.get(
+            id=response.data["id"]
+        )
+
+        analysis = TicketAIAnalysis.objects.get(
+            ticket=ticket
+        )
+
+        self.assertEqual(
+            analysis.category,
+            "DAMAGED_PRODUCT"
+        )
+
+        self.assertEqual(
+            analysis.suggested_priority,
+            "HIGH"
+        )
+
+        self.assertEqual(ticket.priority, "MEDIUM")
+
+        mock_analysis.assert_called_once()
+
+
+    @patch("tickets.views.analyze_and_save_ticket")
+    def test_ticket_creation_when_ai_fails(self, mock_analysis):
+
+        mock_analysis.side_effect = AIServiceError(
+            "Simulated AI failure."
+        )
+
+        self.client.force_authenticate(user=self.customer)
+
+        response = self.client.post(
+            "/api/tickets/create/",
+            {
+                "title": "Delivery Issue",
+                "description": "I have not received my product.",
+                "priority": "MEDIUM"
+            },
+            format="json"
+        )
+
+        self.assertEqual(
+            response.status_code,
+            status.HTTP_201_CREATED
+        )
+
+        ticket = Ticket.objects.get(
+            id=response.data["id"]
+        )
+
+        self.assertEqual(ticket.customer, self.customer)
+
+        self.assertEqual(ticket.status, "OPEN")
+
+        self.assertFalse(
+            TicketAIAnalysis.objects.filter(
+                ticket=ticket
+            ).exists()
+        )
+
+        mock_analysis.assert_called_once()
+
+
+# AI Analysis Access Tests
+
+class AIAnalysisAccessTests(APITestCase):
+
+    def setUp(self):
+
+        self.customer = User.objects.create_user(
+            username="test_customer",
+            role=User.Role.CUSTOMER
+        )
+
+        self.support = User.objects.create_user(
+            username="test_support",
+            role=User.Role.SUPPORT
+        )
+
+        self.admin = User.objects.create_user(
+            username="test_admin",
+            role=User.Role.ADMIN,
+            is_staff=True
+        )
+
+        self.ticket = Ticket.objects.create(
+            title="Damaged Product",
+            description="Received a damaged mattress.",
+            customer=self.customer,
+            assigned_to=self.support,
+            status="OPEN",
+            priority="MEDIUM"
+        )
+
+        self.analysis = TicketAIAnalysis.objects.create(
+            ticket=self.ticket,
+            summary="Customer received a damaged mattress.",
+            category="DAMAGED_PRODUCT",
+            suggested_priority="HIGH",
+            sentiment="NEGATIVE"
+        )
+
+    def test_authorized_users_can_view_ai_analysis(self):
+
+        for user in [self.admin, self.support]:
+
+            with self.subTest(role=user.role):
+
+                self.client.force_authenticate(user=user)
+
+                response = self.client.get(
+                    f"/api/tickets/{self.ticket.id}/ai-analysis/"
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK
+                )
+
+                self.assertEqual(
+                    response.data["summary"],
+                    self.analysis.summary
+                )
+
+                self.assertEqual(
+                    response.data["suggested_priority"],
+                    "HIGH"
+                )
+
+    def test_unauthorized_users_cannot_view_ai_analysis(self):
+
+        other_support = User.objects.create_user(
+            username="other_support",
+            role=User.Role.SUPPORT
+        )
+
+        test_cases = [
+            (self.customer, status.HTTP_403_FORBIDDEN),
+            (other_support, status.HTTP_404_NOT_FOUND)
+        ]
+
+        for user, expected_status in test_cases:
+
+            with self.subTest(role=user.role):
+
+                self.client.force_authenticate(user=user)
+
+                response = self.client.get(
+                    f"/api/tickets/{self.ticket.id}/ai-analysis/"
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    expected_status
+                )
+
+
+    @patch("tickets.services.ai_service.get_gemini_client")
+    def test_generate_ticket_reply_success(self, mock_client):
+        mock_client.return_value.models.generate_content.return_value.text = """
+        {
+            "suggested_reply": "We apologize for the damaged product."
+        }
+        """
+
+        result = generate_ticket_reply(
+            title="Damaged Product",
+            description="I received a damaged mattress."
+        )
+
+        self.assertIsInstance(result, dict)
+
+        self.assertEqual(
+            result["suggested_reply"],
+            "We apologize for the damaged product."
+        )
+
+        mock_client.return_value.models.generate_content.assert_called_once()
+
+
+
+# AI Reply API Tests
+
+@override_settings(
+    AI_REPLY_GENERATION_ENABLED=True,
+    GEMINI_API_KEY="test-api-key"
+)
+class AIReplyAPITests(APITestCase):
+
+    def setUp(self):
+
+        self.customer = User.objects.create_user(
+            username="reply_customer",
+            role=User.Role.CUSTOMER
+        )
+
+        self.support = User.objects.create_user(
+            username="reply_support",
+            role=User.Role.SUPPORT
+        )
+
+        self.admin = User.objects.create_user(
+            username="reply_admin",
+            role=User.Role.ADMIN,
+            is_staff=True
+        )
+
+        self.ticket = Ticket.objects.create(
+            title="Delivery Issue",
+            description="Customer has not received the product.",
+            customer=self.customer,
+            assigned_to=self.support,
+            status="OPEN",
+            priority="HIGH"
+        )
+
+    @patch("tickets.views.generate_reply_for_ticket")
+    def test_authorized_users_can_generate_ai_reply(
+        self, mock_reply
+    ):
+
+        mock_reply.return_value = {
+            "suggested_reply": "We apologize for the delivery delay."
+        }
+
+        for user in [self.admin, self.support]:
+
+            with self.subTest(role=user.role):
+
+                self.client.force_authenticate(user=user)
+
+                response = self.client.post(
+                    f"/api/tickets/{self.ticket.id}/ai-reply/",
+                    format="json"
+                )
+
+                self.assertEqual(
+                    response.status_code,
+                    status.HTTP_200_OK
+                )
+
+                self.assertEqual(
+                    response.data["suggested_reply"],
+                    "We apologize for the delivery delay."
+                )
+
+                self.assertFalse(
+                    TicketComment.objects.filter(
+                        ticket=self.ticket
+                    ).exists()
                 )
